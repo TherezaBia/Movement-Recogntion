@@ -1,0 +1,23 @@
+# Dados pesados e saídas geradas (não subir para o Git)
+dados/videos/
+dados/saida/
+modelos/
+*.mp4
+*.mov
+*.avi
+*.mkv
+*.m4v
+*.webm
+*.part
+*.task
+
+# Python / Jupyter
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.ipynb_checkpoints/
+
+# Sistema / Editor
+.DS_Store
+Thumbs.db
