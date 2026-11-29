@@ -34,12 +34,15 @@ URL_MODELO = ("https://storage.googleapis.com/mediapipe-models/pose_landmarker/"
               "pose_landmarker_full/float16/1/pose_landmarker_full.task")
 EXTENSOES_VIDEO = {".mp4", ".mov", ".avi", ".mkv", ".m4v", ".webm"}
 PADRAO_NOME = re.compile(r"E\d+_P\d+_[A-Za-z]+_[A-Za-z]+_[A-Za-z]+", re.IGNORECASE)
+# 8 pontos selecionados: ombros (11,12), cotovelos (13,14), punhos (15,16) e quadris (23,24)
+INDICES_8_PONTOS = [11, 12, 13, 14, 15, 16, 23, 24]
 
 
-def csv_valido(caminho: Path, video_id: str) -> bool:
-    """Valida estrutura básica e integridade de frames (33 pontos por frame)."""
+def csv_valido(caminho: Path, video_id: str, indices=INDICES_8_PONTOS) -> bool:
+    """Valida estrutura básica e integridade de frames (pontos esperados por frame)."""
     if not caminho.is_file():
         return False
+    esperados = set(indices)
     try:
         with caminho.open(newline="", encoding="utf-8") as arq:
             leitor = csv.DictReader(arq)
@@ -54,14 +57,14 @@ def csv_valido(caminho: Path, video_id: str) -> bool:
                 if atual is None:
                     atual = quadro
                 if quadro != atual:
-                    if quadro != atual + 1 or pontos != set(range(33)):
+                    if quadro != atual + 1 or pontos != esperados:
                         return False
                     quantidade_quadros += 1
                     atual, pontos = quadro, set()
-                if ponto in pontos or ponto not in range(33):
+                if ponto in pontos or ponto not in esperados:
                     return False
                 pontos.add(ponto)
-            return quantidade_quadros >= 0 and atual is not None and pontos == set(range(33))
+            return quantidade_quadros >= 0 and atual is not None and pontos == esperados
     except (OSError, ValueError, KeyError, UnicodeError):
         return False
 
@@ -76,7 +79,7 @@ def quadro_exibicao(quadro):
     return pixels, (-90 * passos) % 360
 
 
-def extrair_video(video_id, caminho, destino, opcoes):
+def extrair_video(video_id, caminho, destino, opcoes, indices=INDICES_8_PONTOS):
     import av
     import mediapipe as mp
     total = detectados = estimados = 0
@@ -121,7 +124,8 @@ def extrair_video(video_id, caminho, destino, opcoes):
                 if tem_pose and (len(pontos_img) != 33 or len(pontos_3d) != 33):
                     raise ValueError("Quantidade inesperada de pontos")
                 prefixo = [*meta, indice, tempo, origem, rotacao, int(tem_pose)]
-                for ponto, nome in enumerate(NOMES_PONTOS):
+                for ponto in indices:
+                    nome = NOMES_PONTOS[ponto]
                     valores = [None] * 8
                     if tem_pose:
                         a, b = pontos_img[ponto], pontos_3d[ponto]
@@ -144,7 +148,7 @@ def extrair_video(video_id, caminho, destino, opcoes):
 
 
 def executar_extracao(pasta_videos=None, arquivo_amostra=None, pasta_saida=None,
-                      forcar=False, pasta_modelo=None):
+                      forcar=False, pasta_modelo=None, indices=INDICES_8_PONTOS):
     """Extrai landmarks e reaproveita CSVs completos existentes.
 
     arquivo_amostra: CSV com coluna 'video_id' para processar só alguns vídeos.
@@ -181,7 +185,7 @@ def executar_extracao(pasta_videos=None, arquivo_amostra=None, pasta_saida=None,
                  if len(arquivos.get(vid.upper(), [])) != 1]
     if problemas:
         raise ValueError("Vídeos ausentes ou duplicados:\n" + "\n".join(problemas))
-    pendentes = [vid for vid in ids if forcar or not csv_valido(pasta_landmarks / f"{vid}.csv", vid)]
+    pendentes = [vid for vid in ids if forcar or not csv_valido(pasta_landmarks / f"{vid}.csv", vid, indices)]
     opcoes = None
     if pendentes:
         import mediapipe as mp
@@ -199,7 +203,8 @@ def executar_extracao(pasta_videos=None, arquivo_amostra=None, pasta_saida=None,
             running_mode=mp.tasks.vision.RunningMode.VIDEO, num_poses=1)
 
     resumos = []
-    for vid in ids:
+    total_ids = len(ids)
+    for i, vid in enumerate(ids, 1):
         caminho = arquivos[vid.upper()][0]
         metadados = dict(zip(CAMPOS_VIDEO, [vid, caminho.name, *vid.split("_")]))
         destino = pasta_landmarks / f"{vid}.csv"
@@ -207,11 +212,11 @@ def executar_extracao(pasta_videos=None, arquivo_amostra=None, pasta_saida=None,
             info = {"status": "reutilizado", "error": ""}
         else:
             try:
-                info = extrair_video(vid, caminho, destino, opcoes)
+                info = extrair_video(vid, caminho, destino, opcoes, indices)
             except Exception as e:
                 info = {"status": "erro", "error": str(e)}
         resumos.append({**metadados, **info})
-        print(f"{vid}: {info['status']}" + (f" — {info['error']}" if info.get('error') else ""))
+        print(f"[{i}/{total_ids}] {vid}: {info['status']}" + (f" — {info['error']}" if info.get('error') else ""), flush=True)
     resumo = pd.DataFrame(resumos).reindex(columns=CAMPOS_RESUMO)
     resumo.to_csv(pasta_saida / "resumo_videos.csv", index=False)
     return resumo
