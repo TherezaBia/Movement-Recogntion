@@ -1,12 +1,19 @@
-"""Corta 1 movimento completo de abdução (E01) por vídeo, com margem antes e depois.
+"""Corta 1 movimento completo de abdução (E01) por vídeo usando o ângulo do ombro.
+
+Critério (E01 — Abdução):
+  - Landmarks utilizados (8 pontos): ombros, cotovelos, punhos e quadris (esquerdo e direito).
+  - Sinal guia: ângulo de abdução do ombro (quadril → ombro → punho, em graus) do braço ativo.
+    0° = braço abaixado (repouso, embaixo no gráfico); ~170° = braço elevado (extremo, em cima).
+  - Repetição escolhida: ciclo do meio (ciclos[len(ciclos) // 2]).
+  - Margem: 0,30 s antes e depois do movimento para garantir o ciclo completo.
 
 Saídas (em pasta_saida):
   clipes/<video_id>.mp4     clipe cortado (rotação corrigida)
-  graficos/<video_id>.png   sinal de maior variância + corte com margem
-  resumo_cortes.csv         tabela com frames e tempos de corte (salva a cada vídeo)
+  graficos/<video_id>.png   ângulo de abdução (°) + corte do ciclo central com margem
+  resumo_cortes.csv         tabela com frames, tempos e ângulos (salva a cada vídeo)
 
 Uso:
-  python pipeline/cortar_movimentos.py --videos "C:\\pasta\\E01" --saida "C:\\pasta\\cortes"
+  python pipeline/cortar_movimentos.py --videos "dados\\videos\\teste10" --saida "dados\\saida\\cortes"
 """
 from __future__ import annotations
 
@@ -22,16 +29,18 @@ import pandas as pd
 from scipy.signal import find_peaks, medfilt, savgol_filter
 
 import caminhos
-from extrair_landmarks_mobi import EXTENSOES_VIDEO, NOMES_PONTOS, URL_MODELO, quadro_exibicao
+from extrair_landmarks_mobi import EXTENSOES_VIDEO, URL_MODELO, quadro_exibicao
 
-EIXOS = ["world_x", "world_y", "world_z"]
-# Exclui rosto (0..10) e dedos das mãos (17..22: pinky, index, thumb) — vai até os punhos
-INDICES_CORPO = [i for i in range(11, 33) if i not in range(17, 23)]
-PONTOS_CORPO = [NOMES_PONTOS[i] for i in INDICES_CORPO]
+# 8 pontos escolhidos para o E01 (ombros, cotovelos, punhos e quadris)
+PONTOS_E01 = {
+    "left_shoulder": 11, "right_shoulder": 12,
+    "left_elbow": 13,    "right_elbow": 14,
+    "left_wrist": 15,    "right_wrist": 16,
+    "left_hip": 23,      "right_hip": 24,
+}
 PADRAO_E01 = re.compile(r"E01_P\d+_[A-Za-z]+_[A-Za-z]+_[A-Za-z]+", re.IGNORECASE)
 
 # Parâmetros do corte (E01 - Abdução)
-VISIBILIDADE_MIN = 0.50
 JANELA_MEDIANA_S = 0.20   # remove saltos/ruídos do MediaPipe
 JANELA_SUAV_S = 0.25      # suavização Savitzky-Golay
 FRAC_PROEMINENCIA = 0.30  # altura mínima de pico/vale (30% da amplitude)
@@ -60,12 +69,13 @@ def preparar_detector(pasta_modelo: Path):
     )
 
 
-def extrair_coordenadas(caminho_video: Path, opcoes_mp):
-    """Lê o vídeo com MediaPipe em memória (sem salvar CSV de landmarks)."""
+def extrair_8_pontos(caminho_video: Path, opcoes_mp):
+    """Extrai em memória as coordenadas 3D (world x, y, z) dos 8 pontos do E01."""
     import mediapipe as mp
 
     tempos, detectados, linhas = [], [], []
     ultimo_t, primeiro_pts = -1, None
+    indices = list(PONTOS_E01.values())
     with av.open(str(caminho_video)) as fonte, \
             mp.tasks.vision.PoseLandmarker.create_from_options(opcoes_mp) as detector:
         stream = fonte.streams.video[0]
@@ -85,17 +95,25 @@ def extrair_coordenadas(caminho_video: Path, opcoes_mp):
             tempos.append(t)
             detectados.append(int(tem_pose))
             if tem_pose:
-                a, b = res.pose_landmarks[0], res.pose_world_landmarks[0]
-                linhas.append([
-                    v for k in INDICES_CORPO
-                    for v in (b[k].x, b[k].y, b[k].z, a[k].visibility)
-                ])
+                b = res.pose_world_landmarks[0]
+                linhas.append([v for k in indices for v in (b[k].x, b[k].y, b[k].z)])
             else:
-                linhas.append([np.nan] * (len(PONTOS_CORPO) * 4))
+                linhas.append([np.nan] * (len(indices) * 3))
 
-    cols = [f"{p}_{c}" for p in PONTOS_CORPO for c in (*EIXOS, "visibility")]
-    df = pd.DataFrame(linhas, columns=cols)
+    cols = [f"{nome}_{e}" for nome in PONTOS_E01 for e in ("x", "y", "z")]
+    df = pd.DataFrame(linhas, columns=cols).interpolate(limit_direction="both")
     return np.array(tempos, float), np.array(detectados, int), df
+
+
+def angulo_3d(df: pd.DataFrame, p1: str, vertice: str, p2: str) -> np.ndarray:
+    """Calcula o ângulo (em graus) formado por p1 -> vertice -> p2 em R^3."""
+    a = df[[f"{p1}_x", f"{p1}_y", f"{p1}_z"]].to_numpy(float)
+    v = df[[f"{vertice}_x", f"{vertice}_y", f"{vertice}_z"]].to_numpy(float)
+    b = df[[f"{p2}_x", f"{p2}_y", f"{p2}_z"]].to_numpy(float)
+    u, w = a - v, b - v
+    norma = np.linalg.norm(u, axis=1) * np.linalg.norm(w, axis=1)
+    cos = np.sum(u * w, axis=1) / np.where(norma > 1e-8, norma, 1.0)
+    return np.degrees(np.arccos(np.clip(cos, -1.0, 1.0)))
 
 
 def suavizar(sinal: np.ndarray, fps: float) -> np.ndarray:
@@ -107,45 +125,34 @@ def suavizar(sinal: np.ndarray, fps: float) -> np.ndarray:
     return savgol_filter(sinal, jan, polyorder=2) if jan >= 5 else sinal.copy()
 
 
-def escolher_maior_variancia(df: pd.DataFrame, fps: float):
-    """Escolhe a coordenada do corpo (visibilidade >= 0.5) com maior variância."""
-    candidatos = [
-        f"{p}_{e}" for p in PONTOS_CORPO
-        if df[f"{p}_visibility"].mean() >= VISIBILIDADE_MIN
-        for e in EIXOS
-    ]
-    if not candidatos:
-        raise ValueError("Nenhum ponto com visibilidade suficiente")
-    suaves, variancias = {}, {}
-    for c in candidatos:
-        bruto = df[c].interpolate(limit_direction="both").to_numpy(float)
-        suaves[c] = suavizar(bruto, fps)
-        variancias[c] = float(np.var(suaves[c]))
-    melhor = max(variancias, key=variancias.get)
-    bruto = df[melhor].interpolate(limit_direction="both").to_numpy(float)
-    return melhor, bruto, suaves[melhor]
+def escolher_angulo_abducao(df: pd.DataFrame, fps: float):
+    """Calcula o ângulo quadril -> ombro -> punho dos dois lados e escolhe o braço ativo."""
+    lados = {
+        "ombro_direito": angulo_3d(df, "right_hip", "right_shoulder", "right_wrist"),
+        "ombro_esquerdo": angulo_3d(df, "left_hip", "left_shoulder", "left_wrist"),
+    }
+    suaves = {nome: suavizar(bruto, fps) for nome, bruto in lados.items()}
+    ativo = max(suaves, key=lambda nome: float(np.ptp(suaves[nome])))
+    return ativo, lados[ativo], suaves[ativo]
 
 
 def encontrar_movimento_e01(suave: np.ndarray, fps: float, margem_s: float):
-    """Encontra o ciclo de maior amplitude na abdução (repouso = braço abaixado).
-
-    No MediaPipe, world_y aponta para baixo: braço abaixado = valor alto, braço levantado = valor baixo.
-    Por isso invertemos o sinal internamente (o = -suave) para que repouso seja vale e elevação seja pico.
+    """Encontra todos os ciclos completos (repouso -> abdução máxima -> repouso)
+    e seleciona o ciclo do meio: ciclos[len(ciclos) // 2].
     """
     n = len(suave)
     amp_total = float(np.ptp(suave))
     if amp_total == 0:
         raise ValueError("Sinal constante")
-    o = -suave
 
     prom = FRAC_PROEMINENCIA * amp_total
     dist = max(1, int(DIST_MIN_S * fps))
-    picos, _ = find_peaks(o, prominence=prom, distance=dist)
-    vales = list(find_peaks(-o, prominence=prom, distance=dist)[0])
-    lim_borda = o.min() + FRAC_BORDA * amp_total
-    if o[0] <= lim_borda and (not vales or vales[0] != 0):
+    picos, _ = find_peaks(suave, prominence=prom, distance=dist)
+    vales = list(find_peaks(-suave, prominence=prom, distance=dist)[0])
+    lim_borda = suave.min() + FRAC_BORDA * amp_total
+    if suave[0] <= lim_borda and (not vales or vales[0] != 0):
         vales.insert(0, 0)
-    if o[-1] <= lim_borda and vales[-1:] != [n - 1]:
+    if suave[-1] <= lim_borda and vales[-1:] != [n - 1]:
         vales.append(n - 1)
     vales = np.array(sorted(set(vales)), dtype=int)
 
@@ -153,22 +160,24 @@ def encontrar_movimento_e01(suave: np.ndarray, fps: float, margem_s: float):
     for a, b in zip(vales[:-1], vales[1:]):
         dentro = picos[(picos > a) & (picos < b)]
         if len(dentro):
-            p = int(dentro[np.argmax(o[dentro])])
-            ciclos.append((int(a), p, int(b), float(o[p] - max(o[a], o[b]))))
+            p = int(dentro[np.argmax(suave[dentro])])
+            ciclos.append((int(a), p, int(b), float(suave[p] - max(suave[a], suave[b]))))
     if not ciclos:
-        return dict(picos=picos, vales=vales, n_ciclos=0, corte=None)
+        return dict(picos=picos, vales=vales, n_ciclos=0, ciclo_indice=None, corte=None)
 
-    a, p, b, amplitude = max(ciclos, key=lambda c: c[3])
+    indice_meio = len(ciclos) // 2
+    a, p, b, amplitude = ciclos[indice_meio]
+
     # Refina início/fim a 10% acima do repouso e aplica a margem
-    lim_ini = o[a] + FRAC_LIMIAR * (o[p] - o[a])
-    lim_fim = o[b] + FRAC_LIMIAR * (o[p] - o[b])
-    ini_base = next((i for i in range(p, a - 1, -1) if o[i] <= lim_ini), a)
-    fim_base = next((i for i in range(p, b + 1) if o[i] <= lim_fim), b)
+    lim_ini = suave[a] + FRAC_LIMIAR * (suave[p] - suave[a])
+    lim_fim = suave[b] + FRAC_LIMIAR * (suave[p] - suave[b])
+    ini_base = next((i for i in range(p, a - 1, -1) if suave[i] <= lim_ini), a)
+    fim_base = next((i for i in range(p, b + 1) if suave[i] <= lim_fim), b)
     margem_f = int(round(margem_s * fps))
     ini = max(0, ini_base - margem_f)
     fim = min(n - 1, fim_base + margem_f)
     return dict(
-        picos=picos, vales=vales, n_ciclos=len(ciclos),
+        picos=picos, vales=vales, n_ciclos=len(ciclos), ciclo_indice=indice_meio + 1,
         corte=(ini_base, fim_base, ini, p, fim, amplitude),
     )
 
@@ -210,15 +219,15 @@ def salvar_clipe(caminho_video: Path, destino: Path, frame_ini: int, frame_fim: 
         temporario.unlink(missing_ok=True)
 
 
-def salvar_grafico(destino: Path, vid: str, tempos, bruto, suave, det, nome_sinal: str):
+def salvar_grafico(destino: Path, vid: str, tempos, bruto, suave, det, lado: str):
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
     t = (tempos - tempos[0]) / 1000
     fig, ax = plt.subplots(figsize=(11, 3.8))
-    ax.plot(t, bruto, color="0.75", lw=1, label="bruto")
-    ax.plot(t, suave, color="C0", lw=1.6, label="suavizado")
+    ax.plot(t, bruto, color="0.75", lw=1, label="ângulo bruto")
+    ax.plot(t, suave, color="C0", lw=1.6, label="ângulo suavizado")
     ax.plot(t[det["picos"]], suave[det["picos"]], "^", color="C3", label="extremo do movimento")
     ax.plot(t[det["vales"]], suave[det["vales"]], "v", color="C2", label="repouso")
     if det["corte"] is not None:
@@ -226,9 +235,14 @@ def salvar_grafico(destino: Path, vid: str, tempos, bruto, suave, det, nome_sina
         ax.axvspan(t[ini], t[fim], color="C1", alpha=0.25, label="clipe cortado (com margem)")
         ax.axvline(t[ini_base], color="C1", ls="--", lw=1, alpha=0.8, label="início/fim sem margem")
         ax.axvline(t[fim_base], color="C1", ls="--", lw=1, alpha=0.8)
-    ax.margins(y=0.18)
-    ax.invert_yaxis()  # repouso embaixo, braço levantado em cima
-    ax.set(title=f"{vid} — sinal: {nome_sinal}", xlabel="tempo (s)", ylabel=nome_sinal)
+    ax.set_ylim(-5, 205)
+    lado_txt = lado.replace("_", " ")
+    ciclo_txt = f" | ciclo {det['ciclo_indice']}/{det['n_ciclos']}" if det["ciclo_indice"] else ""
+    ax.set(
+        title=f"{vid} — ângulo de abdução ({lado_txt}){ciclo_txt}",
+        xlabel="tempo (s)",
+        ylabel="ângulo quadril–ombro–punho (°)",
+    )
     ax.legend(loc="upper right", fontsize=8, ncol=3)
     fig.tight_layout()
     fig.savefig(destino, dpi=110)
@@ -281,35 +295,38 @@ def executar_cortes(pasta_videos=None, pasta_saida=None, margem_s=MARGEM_S_PADRA
             print(f"[{i}/{total}] {vid}: já cortado (pulado)")
             continue
         try:
-            tempos, detectados, df = extrair_coordenadas(caminho_video, opcoes_mp)
+            tempos, detectados, df = extrair_8_pontos(caminho_video, opcoes_mp)
             dur_s = (tempos[-1] - tempos[0]) / 1000
             fps = (len(tempos) - 1) / dur_s if dur_s > 0 else 30.0
             if detectados.mean() < 0.5:
                 raise ValueError("Menos de 50% dos frames com pose detectada")
-            nome_sinal, bruto, suave = escolher_maior_variancia(df, fps)
+            lado, bruto, suave = escolher_angulo_abducao(df, fps)
             det = encontrar_movimento_e01(suave, fps, margem_s)
             if graficos:
-                salvar_grafico(pasta_graficos / f"{vid}.png", vid, tempos, bruto, suave, det, nome_sinal)
+                salvar_grafico(pasta_graficos / f"{vid}.png", vid, tempos, bruto, suave, det, lado)
             if det["corte"] is None:
-                info = {"video_id": vid, "status": "sem_ciclo_completo", "sinal": nome_sinal}
+                info = {"video_id": vid, "status": "sem_ciclo_completo", "sinal": f"angulo_{lado}"}
             else:
                 ini_base, fim_base, ini, p, fim, amp = det["corte"]
                 salvar_clipe(caminho_video, pasta_clipes / f"{vid}.mp4", ini, fim)
                 info = {
-                    "video_id": vid, "status": "ok", "sinal": nome_sinal,
-                    "n_ciclos": det["n_ciclos"], "frames_video": len(tempos),
+                    "video_id": vid, "status": "ok", "sinal": f"angulo_{lado}",
+                    "ciclo_escolhido": det["ciclo_indice"], "n_ciclos": det["n_ciclos"],
+                    "frames_video": len(tempos),
                     "frame_inicio_sem_margem": ini_base, "frame_fim_sem_margem": fim_base,
                     "frame_inicio": ini, "frame_pico": p, "frame_fim": fim,
                     "t_inicio_ms": int(tempos[ini]), "t_fim_ms": int(tempos[fim]),
                     "duracao_ms": int(tempos[fim] - tempos[ini]),
-                    "margem_s": margem_s, "amplitude": round(amp, 5),
+                    "margem_s": margem_s,
+                    "angulo_pico_graus": round(float(suave[p]), 1),
+                    "amplitude_graus": round(amp, 1),
                 }
         except Exception as e:
             info = {"video_id": vid, "status": "erro", "erro": str(e)}
 
         resumos[vid] = info
         extra = (
-            f"frames {info['frame_inicio']}-{info['frame_fim']} ({info['duracao_ms']} ms)"
+            f"ciclo {info['ciclo_escolhido']}/{info['n_ciclos']} | pico {info['angulo_pico_graus']}° | frames {info['frame_inicio']}-{info['frame_fim']} ({info['duracao_ms']} ms)"
             if info["status"] == "ok" else info.get("erro", "")
         )
         print(f"[{i}/{total}] {vid}: {info['status']} {extra}")
