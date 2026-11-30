@@ -1,6 +1,5 @@
-# Dados pesados e saídas geradas (não subir para o Git)
+# Vídeos e modelos pesados (não subir para o Git)
 dados/videos/
-dados/saida/
 modelos/
 *.mp4
 *.mov
@@ -10,6 +9,16 @@ modelos/
 *.webm
 *.part
 *.task
+
+# Saídas geradas: ignora clipes/gráficos pesados, mas mantém os CSVs de landmarks e resumos
+dados/saida/*
+!dados/saida/E01_Movimento1_landmarks/
+!dados/saida/E01_Movimento1_cortes/
+dados/saida/E01_Movimento1_cortes/*
+!dados/saida/E01_Movimento1_cortes/resumo_cortes.csv
+!dados/saida/E01_Movimento1_braco_esquerdo/
+dados/saida/E01_Movimento1_braco_esquerdo/*
+!dados/saida/E01_Movimento1_braco_esquerdo/resumo_braco_esquerdo.csv
 
 # Python / Jupyter
 __pycache__/

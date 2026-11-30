@@ -11,7 +11,6 @@ pasta_origem = RAIZ / "dados" / "videos" / "E01(Abduction)"
 pasta_destino = RAIZ / "dados" / "videos" / "E01_Frontal_Iluminacao"
 pasta_destino.mkdir(parents=True, exist_ok=True)
 
-variacoes = {"VFL", "VML", "VLL"}
 padrao = re.compile(r"E01_P\d+_AF_(?:VFL|VML|VLL)_[A-Za-z]+", re.IGNORECASE)
 
 contador = 0

@@ -2,5 +2,7 @@ numpy
 pandas
 scipy
 matplotlib
+pillow
 mediapipe
 av
+jupyter

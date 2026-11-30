@@ -4,10 +4,16 @@ from pathlib import Path
 RAIZ = Path(__file__).resolve().parents[1]
 
 DADOS = RAIZ / "dados"
-VIDEOS = DADOS / "videos"                 # dataset completo (uma subpasta por exercício)
-VIDEOS_TESTE = VIDEOS / "teste10"         # 10 vídeos de E01 separados para testes rápidos
-ANOTACOES = DADOS / "anotacoes"           # notas dos fisioterapeutas etc.
-SAIDA = DADOS / "saida"
-LANDMARKS = SAIDA / "landmarks"           # 1 CSV por vídeo (todos os frames)
-CORTES = SAIDA / "cortes"                 # 1 movimento por vídeo + resumo + gráficos
+ANOTACOES = DADOS / "anotacoes"           # notas dos fisioterapeutas + MobiPhysio.md (documentação do dataset)
 MODELOS = RAIZ / "modelos"                # pose_landmarker_full.task
+
+# Vídeos
+VIDEOS_DATASET = DADOS / "videos"                     # dataset baixado (uma subpasta por exercício)
+VIDEOS = VIDEOS_DATASET / "E01_Frontal_Iluminacao"    # vídeos em uso: E01, frontal (AF), VFL/VML/VLL
+VIDEOS_TESTE = VIDEOS_DATASET / "Teste10"             # 10 vídeos de E01 usados nos testes iniciais
+
+# Saídas
+SAIDA = DADOS / "saida"
+CORTES = SAIDA / "E01_Movimento1_cortes"                         # braço direito: clipes/, graficos/, resumo_cortes.csv
+CORTES_BRACO_ESQUERDO = SAIDA / "E01_Movimento1_braco_esquerdo"  # cortes do braço esquerdo, separados
+LANDMARKS = SAIDA / "E01_Movimento1_landmarks"                   # próximo passo: 8 landmarks extraídos dos clipes

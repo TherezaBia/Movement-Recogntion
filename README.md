@@ -1,45 +1,57 @@
-# MobiProj — MobiPhysio
+# MobiProj — MobiPhysio (E01 — Abdução)
+
+Pipeline para recorte de 1 repetição completa e extração de landmarks do exercício **E01 (Abdução de ombro)** no dataset **MobiPhysio**, usando ângulo frontal (`AF`) e variações de iluminação (`VFL`, `VML`, `VLL`).
 
 ## Estrutura
 
-```
+```text
 MobiProj/
-├── pipeline/                      # código usado sempre (rodar na ordem)
-│   ├── caminhos.py                # todos os caminhos do projeto num só lugar
-│   ├── extrair_landmarks_mobi.py  # 1) vídeos -> CSV de landmarks (33 pontos, image + world)
-│   └── cortar_movimentos.py       # 2) landmarks -> 1 movimento por vídeo, mesmo tamanho
-├── scripts_uso_unico/             # rodados uma vez só (download, separação)
-│   ├── baixar_mobiphysio.py
-│   └── separacao.py
+├── pipeline/
+│   ├── caminhos.py                # caminhos centrais do projeto
+│   ├── cortar_movimentos.py       # 1) vídeos -> 1 movimento por vídeo (clipes + gráficos em graus)
+│   ├── extrair_landmarks_mobi.py  # 2) clipes -> CSV com 8 landmarks (image + world)
+│   └── preprocessing.py           # base para etapas futuras de pré-processamento
+├── scripts_uso_unico/
+│   ├── baixar_mobiphysio.py       # download do dataset do SharePoint (retomável)
+│   └── separacao.py               # copia E01 frontal (AF + VFL/VML/VLL) para pasta própria
 ├── dados/
-│   ├── videos/                    # vídeos brutos, uma subpasta por exercício
-│   │   └── E01(Abducition)/       #   ex.: E01_P01_AF_VFL_GM.mp4
-│   ├── anotacoes/                 # Physiotherapist Exercise Marking.csv
-│   └── saida/                     # tudo que é gerado (pode apagar e regerar)
-│       ├── landmarks/
-│       └── cortes/
+│   ├── videos/                    # vídeos brutos (fora do Git)
+│   │   ├── E01_Frontal_Iluminacao/  # 133 vídeos filtrados em uso
+│   │   └── ...
+│   ├── anotacoes/                 # Physiotherapist Exercise Marking.csv + MobiPhysio.md
+│   └── saida/                     # resultados gerados (fora do Git)
+│       ├── E01_Movimento1_cortes/         # braço direito: clipes/, graficos/, resumo_cortes.csv
+│       ├── E01_Movimento1_braco_esquerdo/ # braço esquerdo separado
+│       └── E01_Movimento1_landmarks/      # 8 landmarks extraídos dos clipes
 ├── modelos/                       # pose_landmarker_full.task (baixado automaticamente)
-└── notebooks/                     # análises exploratórias
+└── notebooks/
+    └── visualizar_cortes.ipynb    # inspeção dos gráficos e clipes cortados
 ```
 
-Nome dos vídeos: `EXERCICIO_PARTICIPANTE_CAMERA_VARIACAO_GRUPO` (ex.: `E01_P01_AF_VFL_GM`).
+Padrão de nome dos vídeos: `EXERCICIO_PARTICIPANTE_CAMERA_VARIACAO_GRUPO` (ex.: `E01_P01_AF_VFL_GM`).
 
-## Como rodar (a partir da pasta MobiProj)
+## 8 Landmarks Selecionados (E01)
+
+Ombros (`11, 12`), cotovelos (`13, 14`), punhos (`15, 16`) e quadris (`23, 24`) — esquerdo e direito.
+
+## Como rodar (a partir da pasta `MobiProj`)
 
 ```powershell
 pip install -r requirements.txt
-python pipeline/extrair_landmarks_mobi.py          # todos os vídeos de dados/videos
-python pipeline/cortar_movimentos.py               # 1 movimento por vídeo
+
+# 1) Cortar 1 movimento completo por vídeo (padrão: dados/videos/E01_Frontal_Iluminacao)
+python pipeline/cortar_movimentos.py
+
+# 2) Extrair os 8 landmarks dos clipes cortados
+python pipeline/extrair_landmarks_mobi.py `
+  --videos dados\saida\E01_Movimento1_cortes\clipes `
+  --saida dados\saida\E01_Movimento1_landmarks
 ```
 
-## Corte dos movimentos
+## Critério de corte (`cortar_movimentos.py`)
 
-1. Escolhe a coordenada de **maior variância** (sem rosto, só pontos com visibilidade ≥ 0,5).
-2. Suaviza (Savitzky-Golay, 0,25 s) e detecta picos e vales (`find_peaks`, proeminência ≥ 30% da amplitude).
-3. Repouso = nível do início do vídeo; um movimento = repouso → extremo → repouso.
-4. Início/fim refinados onde o sinal sai/volta a 10% da excursão (evita pegar platô de repouso).
-5. Usa o ciclo de **maior amplitude** (`--escolha primeiro` para o primeiro).
-6. Reamostra o movimento para **100 passos** (`--passos N`) → todos ficam com o mesmo tamanho.
-
-Conferir sempre `dados/saida/cortes/graficos/*.png` e `resumo_cortes.csv` (coluna `status`).
-Se a maior variância escolher o ponto errado num exercício, force: `--ponto right_wrist --eixo world_y`.
+1. Extrai em memória as coordenadas 3D espaciais (`world_x, world_y, world_z`) dos **8 pontos** do E01 (com rotação do vídeo corrigida).
+2. Calcula o **ângulo de abdução (`quadril → ombro → punho`, em graus)** dos dois lados, aplica filtro de mediana (0,20 s) + Savitzky-Golay (0,25 s) e identifica automaticamente o **braço ativo** pela maior amplitude angular.
+3. Detecta picos (extremo da abdução) e vales (repouso) com `find_peaks` (proeminência ≥ 30% da amplitude, distância mínima 0,30 s) e monta todos os ciclos completos `repouso → extremo → repouso`.
+4. Seleciona o **ciclo do meio** (`ciclos[len(ciclos) // 2]`), refina início/fim a 10% acima do repouso e aplica **margem de 0,30 s antes e depois** (`--margem-s`).
+5. Salva apenas os clipes válidos em `clipes/`, os gráficos em graus em `graficos/` e o resumo incremental em `resumo_cortes.csv` (retoma de onde parou; use `--forcar` para refazer).
